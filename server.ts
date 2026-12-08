@@ -178,6 +178,7 @@ app.get('/api/device-info', (req: Request, res: Response) => {
 // 2. Health Check (with no-store for accurate ping latency probing)
 app.get('/api/health', (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
   res.json({
     status: 'healthy',
     environment: isProd ? 'production' : 'development',
@@ -191,9 +192,15 @@ app.get('/api/health', (_req: Request, res: Response) => {
 // 2b. Lightweight Network Benchmark Endpoint (Zero per-request allocation)
 const MAX_BENCHMARK_BYTES = 262144; // 256 KB ceiling
 const BENCHMARK_BUFFER = Buffer.allocUnsafe(MAX_BENCHMARK_BYTES);
-for (let i = 0; i < MAX_BENCHMARK_BYTES; i++) {
-  // Deterministic pseudo-random byte pattern to prevent transparent compression distortion
-  BENCHMARK_BUFFER[i] = (i * 131 + (i >> 3) * 17) & 0xff;
+{
+  let seed = 0x9e3779b9;
+  for (let i = 0; i < MAX_BENCHMARK_BYTES; i++) {
+    // Deterministic incompressible xorshift32 byte pattern
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    BENCHMARK_BUFFER[i] = (seed >>> 0) & 0xff;
+  }
 }
 
 app.get('/api/network-benchmark', (req: Request, res: Response) => {
@@ -204,6 +211,8 @@ app.get('/api/network-benchmark', (req: Request, res: Response) => {
 
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Benchmark-Probe', 'greenmart-v1');
   res.setHeader('X-Benchmark-Bytes', String(byteSize));
   res.send(BENCHMARK_BUFFER.subarray(0, byteSize));
 });

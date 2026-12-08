@@ -4,6 +4,7 @@ export const NETWORK_BENCHMARK_THRESHOLDS = {
 } as const;
 
 export type BenchmarkPhase = 'testing' | 'allowed' | 'blocked';
+export type BenchmarkSource = 'api' | 'edge-static';
 
 export interface NetworkBenchmarkResult {
   phase: BenchmarkPhase;
@@ -13,34 +14,90 @@ export interface NetworkBenchmarkResult {
   speedMbps: number | null;
   reason: string;
   testedAt: string;
+  source?: BenchmarkSource;
 }
 
-async function timedPingProbe(timeoutMs = 3000): Promise<number> {
+function isHtmlResponse(res: Response): boolean {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  return ct.includes('text/html');
+}
+
+async function pingUrl(
+  url: string,
+  method: 'GET' | 'HEAD',
+  requireJson: boolean,
+  timeoutMs = 3500
+): Promise<number> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const start = performance.now();
   try {
-    const res = await fetch(`/api/health?ping=${Date.now()}`, {
-      method: 'GET',
+    const res = await fetch(url, {
+      method,
       cache: 'no-store',
       signal: controller.signal
     });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
-    await res.text();
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (isHtmlResponse(res)) {
+      throw new Error('Unexpected HTML fallback');
+    }
+    if (requireJson && !ct.includes('application/json')) {
+      throw new Error(`Unexpected content-type: ${ct || 'unknown'}`);
+    }
+    if (method === 'GET') {
+      await res.text();
+    }
     return Math.max(1, Math.round(performance.now() - start));
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function timedSpeedProbe(byteSize = 196608, timeoutMs = 8000): Promise<number> {
+async function resolveAndMeasurePings(): Promise<{ avgPing: number; source: BenchmarkSource }> {
+  const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  // Tier 1: Express or Vercel Edge /api/health
+  try {
+    await pingUrl(`/api/health?ping=${nonce}-0`, 'GET', true, 3500);
+    const p1 = await pingUrl(`/api/health?ping=${nonce}-1`, 'GET', true, 3500);
+    const p2 = await pingUrl(`/api/health?ping=${nonce}-2`, 'GET', true, 3500);
+    return {
+      avgPing: Math.round((p1 + p2) / 2),
+      source: 'api'
+    };
+  } catch (apiErr: any) {
+    // Only fall back to static Edge probe if API route is absent/incompatible, not if user aborted due to total timeout
+    const msg = String(apiErr?.message || '');
+    const isRouteUnavailable =
+      msg.includes('HTTP 404') ||
+      msg.includes('HTTP 405') ||
+      msg.includes('HTML fallback') ||
+      msg.includes('Unexpected content-type');
+
+    if (!isRouteUnavailable && apiErr?.name === 'AbortError') {
+      throw apiErr;
+    }
+  }
+
+  // Tier 2: Static Edge CDN binary probe (/network-probe.bin HEAD)
+  await pingUrl(`/network-probe.bin?ping=${nonce}-0`, 'HEAD', false, 3500);
+  const s1 = await pingUrl(`/network-probe.bin?ping=${nonce}-1`, 'HEAD', false, 3500);
+  const s2 = await pingUrl(`/network-probe.bin?ping=${nonce}-2`, 'HEAD', false, 3500);
+  return {
+    avgPing: Math.round((s1 + s2) / 2),
+    source: 'edge-static'
+  };
+}
+
+async function downloadProbe(url: string, timeoutMs = 8000): Promise<number> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const start = performance.now();
   try {
-    const res = await fetch(`/api/network-benchmark?size=${byteSize}&t=${Date.now()}`, {
+    const res = await fetch(url, {
       method: 'GET',
       cache: 'no-store',
       signal: controller.signal
@@ -48,14 +105,42 @@ async function timedSpeedProbe(byteSize = 196608, timeoutMs = 8000): Promise<num
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
+    if (isHtmlResponse(res)) {
+      throw new Error('Unexpected HTML fallback');
+    }
     const buf = await res.arrayBuffer();
+    if (buf.byteLength < 32768) {
+      throw new Error(`Payload too small (${buf.byteLength} bytes)`);
+    }
     const elapsedSec = Math.max(0.001, (performance.now() - start) / 1000);
-    const bytes = Math.max(buf.byteLength, 1);
-    const mbps = (bytes * 8) / (elapsedSec * 1_000_000);
+    const mbps = (buf.byteLength * 8) / (elapsedSec * 1_000_000);
     return Math.round(mbps * 100) / 100;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function timedSpeedProbe(
+  preferredSource: BenchmarkSource,
+  byteSize = 196608,
+  timeoutMs = 8000
+): Promise<{ speedMbps: number; source: BenchmarkSource }> {
+  const t = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+  if (preferredSource === 'api') {
+    try {
+      const speedMbps = await downloadProbe(`/api/network-benchmark?size=${byteSize}&t=${t}`, timeoutMs);
+      return { speedMbps, source: 'api' };
+    } catch (apiErr: any) {
+      if (apiErr?.name === 'AbortError') {
+        throw apiErr;
+      }
+      // Fall back to static Edge probe if API binary endpoint isn't reachable
+    }
+  }
+
+  const speedMbps = await downloadProbe(`/network-probe.bin?t=${t}`, timeoutMs);
+  return { speedMbps, source: 'edge-static' };
 }
 
 export async function runNetworkBenchmark(): Promise<NetworkBenchmarkResult> {
@@ -78,20 +163,8 @@ export async function runNetworkBenchmark(): Promise<NetworkBenchmarkResult> {
   }
 
   try {
-    // 3 lightweight pings; ignore first cold-connect spike if later 2 succeed
-    const pings: number[] = [];
-    for (let i = 0; i < 3; i++) {
-      const rtt = await timedPingProbe(3500);
-      pings.push(rtt);
-    }
-
-    const steadyPings = pings.length >= 3 ? pings.slice(1) : pings;
-    const avgPing = Math.round(
-      steadyPings.reduce((sum, val) => sum + val, 0) / steadyPings.length
-    );
-
-    // Lightweight 192KB throughput test
-    const speedMbps = await timedSpeedProbe(196608, 8000);
+    const { avgPing, source: pingSource } = await resolveAndMeasurePings();
+    const { speedMbps, source: speedSource } = await timedSpeedProbe(pingSource, 196608, 8000);
 
     const pingOk = avgPing < NETWORK_BENCHMARK_THRESHOLDS.maxPingMs;
     const speedOk = speedMbps >= NETWORK_BENCHMARK_THRESHOLDS.minSpeedMbps;
@@ -113,7 +186,8 @@ export async function runNetworkBenchmark(): Promise<NetworkBenchmarkResult> {
       pingMs: avgPing,
       speedMbps,
       reason,
-      testedAt
+      testedAt,
+      source: speedSource
     };
   } catch (err: any) {
     return {
