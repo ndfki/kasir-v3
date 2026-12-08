@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { 
   Receipt, 
   Search, 
@@ -16,9 +16,14 @@ import {
   FileSpreadsheet
 } from 'lucide-react';
 import { GreenMartTransaction, CashierProfile } from '../types';
-import { GreenMartReceiptModal } from './GreenMartReceiptModal';
 import { GreenMartConfirmModal } from './GreenMartConfirmModal';
-import { GreenMartExportTransactionPdfModal } from './GreenMartExportTransactionPdfModal';
+
+const GreenMartReceiptModal = lazy(() =>
+  import('./GreenMartReceiptModal').then(m => ({ default: m.GreenMartReceiptModal }))
+);
+const GreenMartExportTransactionPdfModal = lazy(() =>
+  import('./GreenMartExportTransactionPdfModal').then(m => ({ default: m.GreenMartExportTransactionPdfModal }))
+);
 import { 
   exportGreenMartReceiptPdf, 
   openReceiptDirectWebPage 
@@ -43,7 +48,7 @@ interface GreenMartTransactionHistoryProps {
   onOpenGoogleSheetsModal?: () => void;
 }
 
-export const GreenMartTransactionHistory: React.FC<GreenMartTransactionHistoryProps> = ({
+export const GreenMartTransactionHistory: React.FC<GreenMartTransactionHistoryProps> = React.memo(({
   transactions,
   onCancelTransaction,
   onBulkDeleteTransactions,
@@ -618,11 +623,15 @@ export const GreenMartTransactionHistory: React.FC<GreenMartTransactionHistoryPr
       </div>
 
       {/* Thermal Receipt Modal */}
-      <GreenMartReceiptModal
-        isOpen={!!selectedTrxForReceipt}
-        transaction={selectedTrxForReceipt}
-        onClose={() => setSelectedTrxForReceipt(null)}
-      />
+      {selectedTrxForReceipt && (
+        <Suspense fallback={null}>
+          <GreenMartReceiptModal
+            isOpen={!!selectedTrxForReceipt}
+            transaction={selectedTrxForReceipt}
+            onClose={() => setSelectedTrxForReceipt(null)}
+          />
+        </Suspense>
+      )}
 
       {/* CONFIRMATION MODAL FOR DELETING/CANCELING SINGLE TRANSACTION */}
       <GreenMartConfirmModal
@@ -848,25 +857,29 @@ export const GreenMartTransactionHistory: React.FC<GreenMartTransactionHistoryPr
       )}
 
       {/* Modal Personalisasi Unduh PDF Riwayat Transaksi */}
-      <GreenMartExportTransactionPdfModal
-        isOpen={isExportPdfModalOpen}
-        onClose={() => setIsExportPdfModalOpen(false)}
-        transactions={filteredTransactions}
-        dateFilterLabel={
-          dateFilter === 'today'
-            ? 'Hari Ini'
-            : dateFilter === 'yesterday'
-            ? 'Kemarin'
-            : dateFilter === '7days'
-            ? '7 Hari Terakhir'
-            : 'Semua Periode'
-        }
-        statusFilter={statusFilter === 'all' ? 'Semua Status' : statusFilter}
-        cashierFilter={cashierFilter === 'all' ? 'Semua Kasir' : cashierFilter}
-        activeCashier={activeCashier}
-        onShowToast={onShowToast}
-      />
+      {isExportPdfModalOpen && (
+        <Suspense fallback={null}>
+          <GreenMartExportTransactionPdfModal
+            isOpen={isExportPdfModalOpen}
+            onClose={() => setIsExportPdfModalOpen(false)}
+            transactions={filteredTransactions}
+            dateFilterLabel={
+              dateFilter === 'today'
+                ? 'Hari Ini'
+                : dateFilter === 'yesterday'
+                ? 'Kemarin'
+                : dateFilter === '7days'
+                ? '7 Hari Terakhir'
+                : 'Semua Periode'
+            }
+            statusFilter={statusFilter === 'all' ? 'Semua Status' : statusFilter}
+            cashierFilter={cashierFilter === 'all' ? 'Semua Kasir' : cashierFilter}
+            activeCashier={activeCashier}
+            onShowToast={onShowToast}
+          />
+        </Suspense>
+      )}
 
     </div>
   );
-};
+});

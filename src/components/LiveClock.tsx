@@ -12,7 +12,7 @@ interface LiveClockProps {
   shiftLabel?: string;
 }
 
-export const LiveClock: React.FC<LiveClockProps> = ({
+export const LiveClock: React.FC<LiveClockProps> = React.memo(({
   variant = 'navbar',
   className = '',
   showDate = true,
@@ -282,4 +282,4 @@ export const LiveClock: React.FC<LiveClockProps> = ({
       )}
     </div>
   );
-};
+});

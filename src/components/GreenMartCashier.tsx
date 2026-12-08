@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { 
   ShoppingCart, 
   Camera, 
@@ -30,12 +30,21 @@ import {
   CashierProfile 
 } from '../types';
 import { playBarcodeScannerBeep, GREENMART_CATEGORIES } from '../data/greenmartData';
-import { GreenMartCameraScannerModal } from './GreenMartCameraScannerModal';
-import { GreenMartReceiptModal } from './GreenMartReceiptModal';
 import { GreenMartConfirmModal } from './GreenMartConfirmModal';
-import { GreenMartPrinterManagerModal } from './GreenMartPrinterManagerModal';
-import { GreenMartQuickAddProductModal } from './GreenMartQuickAddProductModal';
 import { LiveClock } from './LiveClock';
+
+const GreenMartCameraScannerModal = lazy(() =>
+  import('./GreenMartCameraScannerModal').then(m => ({ default: m.GreenMartCameraScannerModal }))
+);
+const GreenMartReceiptModal = lazy(() =>
+  import('./GreenMartReceiptModal').then(m => ({ default: m.GreenMartReceiptModal }))
+);
+const GreenMartPrinterManagerModal = lazy(() =>
+  import('./GreenMartPrinterManagerModal').then(m => ({ default: m.GreenMartPrinterManagerModal }))
+);
+const GreenMartQuickAddProductModal = lazy(() =>
+  import('./GreenMartQuickAddProductModal').then(m => ({ default: m.GreenMartQuickAddProductModal }))
+);
 import { 
   PrinterDevice, 
   loadSavedPrinters, 
@@ -58,7 +67,7 @@ interface GreenMartCashierProps {
   onOpenCashierModal?: () => void;
 }
 
-export const GreenMartCashier: React.FC<GreenMartCashierProps> = ({
+export const GreenMartCashier: React.FC<GreenMartCashierProps> = React.memo(({
   products,
   onCompleteTransaction,
   onOpenDeployModal,
@@ -965,19 +974,27 @@ export const GreenMartCashier: React.FC<GreenMartCashierProps> = ({
       </div>
 
       {/* CAMERA BARCODE SCANNER MODAL */}
-      <GreenMartCameraScannerModal
-        isOpen={isCameraScannerOpen}
-        onClose={() => setIsCameraScannerOpen(false)}
-        onScanSuccess={(code) => handleAddProductByBarcode(code)}
-        products={products}
-      />
+      {isCameraScannerOpen && (
+        <Suspense fallback={null}>
+          <GreenMartCameraScannerModal
+            isOpen={isCameraScannerOpen}
+            onClose={() => setIsCameraScannerOpen(false)}
+            onScanSuccess={(code) => handleAddProductByBarcode(code)}
+            products={products}
+          />
+        </Suspense>
+      )}
 
       {/* THERMAL RECEIPT MODAL */}
-      <GreenMartReceiptModal
-        isOpen={!!activeReceiptTrx}
-        transaction={activeReceiptTrx}
-        onClose={() => setActiveReceiptTrx(null)}
-      />
+      {activeReceiptTrx && (
+        <Suspense fallback={null}>
+          <GreenMartReceiptModal
+            isOpen={!!activeReceiptTrx}
+            transaction={activeReceiptTrx}
+            onClose={() => setActiveReceiptTrx(null)}
+          />
+        </Suspense>
+      )}
 
       {/* CLEAR CART CONFIRMATION MODAL */}
       <GreenMartConfirmModal
@@ -1008,27 +1025,35 @@ export const GreenMartCashier: React.FC<GreenMartCashierProps> = ({
       />
 
       {/* PRINTER DEVICE MANAGER MODAL */}
-      <GreenMartPrinterManagerModal
-        isOpen={isPrinterModalOpen}
-        onClose={() => {
-          setIsPrinterModalOpen(false);
-          setPrinters(loadSavedPrinters());
-          setPrinterSettings(loadPrinterSettings());
-        }}
-        onPrinterChanged={() => {
-          setPrinters(loadSavedPrinters());
-          setPrinterSettings(loadPrinterSettings());
-        }}
-      />
+      {isPrinterModalOpen && (
+        <Suspense fallback={null}>
+          <GreenMartPrinterManagerModal
+            isOpen={isPrinterModalOpen}
+            onClose={() => {
+              setIsPrinterModalOpen(false);
+              setPrinters(loadSavedPrinters());
+              setPrinterSettings(loadPrinterSettings());
+            }}
+            onPrinterChanged={() => {
+              setPrinters(loadSavedPrinters());
+              setPrinterSettings(loadPrinterSettings());
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* QUICK ADD UNREGISTERED BARCODE MODAL */}
-      <GreenMartQuickAddProductModal
-        isOpen={isQuickAddOpen}
-        initialBarcode={unregisteredBarcode || ''}
-        onClose={() => setIsQuickAddOpen(false)}
-        onSaveProduct={handleQuickSaveProduct}
-      />
+      {isQuickAddOpen && (
+        <Suspense fallback={null}>
+          <GreenMartQuickAddProductModal
+            isOpen={isQuickAddOpen}
+            initialBarcode={unregisteredBarcode || ''}
+            onClose={() => setIsQuickAddOpen(false)}
+            onSaveProduct={handleQuickSaveProduct}
+          />
+        </Suspense>
+      )}
 
     </div>
   );
-};
+});

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { 
   BarChart3, 
   TrendingUp, 
@@ -20,9 +20,11 @@ import {
 import { Chart, registerables } from 'chart.js';
 import { GreenMartProduct, GreenMartTransaction, DailyStatisticalReport } from '../types';
 import { calculateGreenMartStatistics } from '../data/greenmartData';
-import { GreenMartExportPdfModal } from './GreenMartExportPdfModal';
-import { exportStatisticsReportPdf } from '../utils/statisticsPdfGenerator';
 import { LiveClock } from './LiveClock';
+
+const GreenMartExportPdfModal = lazy(() =>
+  import('./GreenMartExportPdfModal').then(m => ({ default: m.GreenMartExportPdfModal }))
+);
 
 Chart.register(...registerables);
 
@@ -33,7 +35,7 @@ interface GreenMartStatisticsDashboardProps {
   onOpenGoogleSheetsModal?: () => void;
 }
 
-export const GreenMartStatisticsDashboard: React.FC<GreenMartStatisticsDashboardProps> = ({
+export const GreenMartStatisticsDashboard: React.FC<GreenMartStatisticsDashboardProps> = React.memo(({
   products,
   transactions,
   onShowToast,
@@ -1010,16 +1012,20 @@ WHERE t.tanggal = CURDATE();`}
       )}
 
       {/* EXPORT STATISTICAL REPORT TO PDF MODAL */}
-      <GreenMartExportPdfModal
-        isOpen={showExportPdfModal}
-        onClose={() => setShowExportPdfModal(false)}
-        report={statReport}
-        relevantTransactions={relevantTransactions}
-        products={products}
-        selectedDateFilter={selectedDateFilter}
-        onShowToast={onShowToast}
-      />
+      {showExportPdfModal && (
+        <Suspense fallback={null}>
+          <GreenMartExportPdfModal
+            isOpen={showExportPdfModal}
+            onClose={() => setShowExportPdfModal(false)}
+            report={statReport}
+            relevantTransactions={relevantTransactions}
+            products={products}
+            selectedDateFilter={selectedDateFilter}
+            onShowToast={onShowToast}
+          />
+        </Suspense>
+      )}
 
     </div>
   );
-};
+});

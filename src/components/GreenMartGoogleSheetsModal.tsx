@@ -26,6 +26,7 @@ import {
   openGoogleDriveUploadInTab, 
   GOOGLE_APPS_SCRIPT_TEMPLATE, 
   syncToGoogleSheetsWebhook,
+  SHEETS_CONFIG_EVENT,
   GoogleSheetsConfig
 } from '../utils/googleSheetsSync';
 
@@ -53,12 +54,23 @@ export const GreenMartGoogleSheetsModal: React.FC<GreenMartGoogleSheetsModalProp
   const [syncResult, setSyncResult] = useState<{ success: boolean; message: string } | null>(null);
 
   useEffect(() => {
-    if (isOpen) {
-      const current = getGoogleSheetsConfig();
-      setConfig(current);
-      setWebhookUrlInput(current.webhookUrl || '');
-      setSyncResult(null);
-    }
+    if (!isOpen) return;
+    const current = getGoogleSheetsConfig();
+    setConfig(current);
+    setWebhookUrlInput(current.webhookUrl || '');
+    setSyncResult(null);
+
+    const handleConfigChange = (e: Event) => {
+      const detail = (e as CustomEvent<GoogleSheetsConfig>).detail;
+      if (detail) {
+        setConfig(detail);
+      } else {
+        setConfig(getGoogleSheetsConfig());
+      }
+    };
+
+    window.addEventListener(SHEETS_CONFIG_EVENT, handleConfigChange);
+    return () => window.removeEventListener(SHEETS_CONFIG_EVENT, handleConfigChange);
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -76,12 +88,15 @@ export const GreenMartGoogleSheetsModal: React.FC<GreenMartGoogleSheetsModalProp
   const handleToggleAutoSync = () => {
     const nextVal = !config.autoSyncOnTransaction;
     const updated = saveGoogleSheetsConfig({
-      autoSyncOnTransaction: nextVal
+      autoSyncOnTransaction: nextVal,
+      periodicIntervalSec: 30
     });
     setConfig(updated);
     if (onShowToast) {
       onShowToast(
-        nextVal ? 'Auto-sync aktif: Data akan dikirim setiap transaksi baru.' : 'Auto-sync dinonaktifkan.',
+        nextVal
+          ? 'Auto-sinkron aktif: Stok, transaksi & statistik tersinkron otomatis + berkala tiap 30 detik.'
+          : 'Auto-sinkron otomatis dinonaktifkan.',
         'info'
       );
     }
@@ -137,9 +152,9 @@ export const GreenMartGoogleSheetsModal: React.FC<GreenMartGoogleSheetsModalProp
     }
   };
 
-  const handleExportXlsx = () => {
+  const handleExportXlsx = async () => {
     try {
-      exportMultiSheetForGoogleSheets(products, transactions);
+      await exportMultiSheetForGoogleSheets(products, transactions);
       if (onShowToast) {
         onShowToast('Berkas multi-sheet (.xlsx) untuk Google Spreadsheet berhasil diunduh!', 'success');
       }
@@ -254,8 +269,9 @@ export const GreenMartGoogleSheetsModal: React.FC<GreenMartGoogleSheetsModalProp
                         : 'Masukkan URL Web App dari Google Apps Script untuk mengaktifkan sinkronisasi cloud realtime.'}
                     </p>
                     {config.lastSyncTimestamp && (
-                      <div className="text-[11px] font-mono mt-1.5 text-slate-500 dark:text-slate-400">
-                        Sinkronisasi terakhir: {new Date(config.lastSyncTimestamp).toLocaleString('id-ID')} ({config.lastSyncCount?.products || 0} stok, {config.lastSyncCount?.transactions || 0} nota)
+                      <div className="text-[11px] font-mono tabular-nums mt-1.5 text-slate-500 dark:text-slate-400">
+                        Sinkron terakhir: {new Date(config.lastSyncTimestamp).toLocaleString('id-ID')} · {config.lastSyncCount?.products || 0} stok · {config.lastSyncCount?.transactions || 0} nota
+                        {config.lastSyncTrigger ? ` · ${config.lastSyncTrigger === 'periodic-30s' ? 'Berkala 30 dtk' : config.lastSyncTrigger === 'auto-change' ? 'Perubahan Variabel' : 'Manual'}` : ''}
                       </div>
                     )}
                   </div>
@@ -298,25 +314,30 @@ export const GreenMartGoogleSheetsModal: React.FC<GreenMartGoogleSheetsModalProp
 
               {/* Auto Sync Toggle & Action Buttons */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80">
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-start gap-2.5">
                   <input
                     type="checkbox"
                     id="autoSyncToggle"
                     checked={config.autoSyncOnTransaction}
                     onChange={handleToggleAutoSync}
-                    className="w-4 h-4 text-emerald-600 rounded-md border-slate-300 focus:ring-emerald-500 cursor-pointer"
+                    className="w-4 h-4 mt-0.5 text-emerald-600 rounded-md border-slate-300 focus:ring-emerald-500 cursor-pointer shrink-0"
                   />
-                  <label htmlFor="autoSyncToggle" className="text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
-                    Sinkronkan otomatis setiap ada transaksi kasir baru
-                  </label>
+                  <div>
+                    <label htmlFor="autoSyncToggle" className="text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer block">
+                      Auto-Sinkron Perubahan Variabel &amp; Berkala 30 Detik
+                    </label>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Otomatis mengirim pembaruan Stok Barang, Riwayat Transaksi, dan Item Statistik saat berubah serta setiap 30 detik.
+                    </p>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={handleSyncNow}
                     disabled={isSyncing}
-                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center justify-center gap-2 shadow-sm transition cursor-pointer disabled:opacity-50"
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center justify-center gap-2 shadow-sm transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
                     <span>{isSyncing ? 'Menyinkronkan...' : 'Sinkronkan Sekarang'}</span>

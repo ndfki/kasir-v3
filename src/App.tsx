@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
 import { 
   CheckCircle2, 
   AlertTriangle, 
@@ -17,18 +17,17 @@ import {
   initialGreenMartProducts, 
   initialGreenMartTransactions 
 } from './data/greenmartData';
-import { GreenMartNavbar, GreenMartTab } from './components/GreenMartNavbar';
-import { GreenMartCashier } from './components/GreenMartCashier';
-import { GreenMartInventory } from './components/GreenMartInventory';
-import { GreenMartTransactionHistory } from './components/GreenMartTransactionHistory';
-import { GreenMartStatisticsDashboard } from './components/GreenMartStatisticsDashboard';
-import { GreenMartDeployModal } from './components/GreenMartDeployModal';
-import { KeyboardShortcutsModal } from './components/KeyboardShortcutsModal';
+import { GreenMartNavbar, GreenMartTab, SheetsSyncStatus } from './components/GreenMartNavbar';
 import { GreenMartLogin } from './components/GreenMartLogin';
-import { GreenMartCashierDutyModal } from './components/GreenMartCashierDutyModal';
 import { GreenMartConfirmModal } from './components/GreenMartConfirmModal';
-import { GreenMartGoogleSheetsModal } from './components/GreenMartGoogleSheetsModal';
-import { getGoogleSheetsConfig, syncToGoogleSheetsWebhook } from './utils/googleSheetsSync';
+import {
+  getGoogleSheetsConfig,
+  syncToGoogleSheetsWebhook,
+  computeSyncSnapshot,
+  GoogleSheetsConfig,
+  SHEETS_CONFIG_EVENT,
+  SyncTriggerType
+} from './utils/googleSheetsSync';
 import { 
   loadAuthUser, 
   saveAuthUser, 
@@ -41,8 +40,44 @@ import {
   ensureUserInRoster 
 } from './utils/cashierManager';
 
+// Code-split heavy tabs & modals so login and initial POS bundle stay lightweight
+const GreenMartCashier = lazy(() =>
+  import('./components/GreenMartCashier').then(m => ({ default: m.GreenMartCashier }))
+);
+const GreenMartInventory = lazy(() =>
+  import('./components/GreenMartInventory').then(m => ({ default: m.GreenMartInventory }))
+);
+const GreenMartTransactionHistory = lazy(() =>
+  import('./components/GreenMartTransactionHistory').then(m => ({ default: m.GreenMartTransactionHistory }))
+);
+const GreenMartStatisticsDashboard = lazy(() =>
+  import('./components/GreenMartStatisticsDashboard').then(m => ({ default: m.GreenMartStatisticsDashboard }))
+);
+const GreenMartDeployModal = lazy(() =>
+  import('./components/GreenMartDeployModal').then(m => ({ default: m.GreenMartDeployModal }))
+);
+const KeyboardShortcutsModal = lazy(() =>
+  import('./components/KeyboardShortcutsModal').then(m => ({ default: m.KeyboardShortcutsModal }))
+);
+const GreenMartCashierDutyModal = lazy(() =>
+  import('./components/GreenMartCashierDutyModal').then(m => ({ default: m.GreenMartCashierDutyModal }))
+);
+const GreenMartGoogleSheetsModal = lazy(() =>
+  import('./components/GreenMartGoogleSheetsModal').then(m => ({ default: m.GreenMartGoogleSheetsModal }))
+);
+
 const PRODUCTS_STORAGE_KEY = 'greenmart_products_v2';
 const TRANSACTIONS_STORAGE_KEY = 'greenmart_transactions_v2';
+const LITE_MODE_STORAGE_KEY = 'greenmart_lite_mode_v1';
+
+const TabLoadingFallback: React.FC = () => (
+  <div className="flex items-center justify-center py-16">
+    <div className="px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-2">
+      <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+      <span>Memuat modul halaman...</span>
+    </div>
+  </div>
+);
 
 export default function App() {
   // Load products from localStorage or use rich initial supermarket catalog
@@ -111,73 +146,12 @@ export default function App() {
   const [roster, setRoster] = useState<CashierProfile[]>(loadCashiersRoster);
   const [dutyLogs, setDutyLogs] = useState<CashierDutyLog[]>(loadDutyHistory);
 
-  // Login handler
-  const handleLoginSuccess = (user: GreenMartUser, makeActiveCashier: boolean, shift: CashierShiftType) => {
-    saveAuthUser(user);
-    setCurrentUser(user);
-
-    if (makeActiveCashier) {
-      const cashierProfile = ensureUserInRoster(user, shift);
-      setActiveCashier(cashierProfile);
-      setActiveCashierState(cashierProfile);
-      setRoster(loadCashiersRoster());
-      setDutyLogs(loadDutyHistory());
-      showToast(`Selamat bertugas, ${user.name} (NIS: ${user.nis})! Shift ${shift} aktif.`, 'success');
-    } else {
-      showToast(`Selamat datang, ${user.name} (NIS: ${user.nis})!`, 'success');
-    }
-  };
-
-  // Switch active on-duty cashier
-  const handleSelectActiveCashier = (cashier: CashierProfile) => {
-    setActiveCashier(cashier);
-    setActiveCashierState(cashier);
-    setRoster(loadCashiersRoster());
-    setDutyLogs(loadDutyHistory());
-    showToast(`Kasir bertugas diubah menjadi: ${cashier.name} (Shift ${cashier.shift})`, 'success');
-  };
-
-  // Add new cashier to roster
-  const handleAddNewCashier = (newCashierData: Omit<CashierProfile, 'id' | 'addedAt'>) => {
-    const newCashier: CashierProfile = {
-      ...newCashierData,
-      id: `csh-${Date.now()}`,
-      addedAt: new Date().toISOString().split('T')[0]
-    };
-    const updated = [newCashier, ...roster];
-    setRoster(updated);
-    saveCashiersRoster(updated);
-
-    if (newCashierData.isActiveDuty) {
-      setActiveCashier(newCashier);
-      setActiveCashierState(newCashier);
-      setDutyLogs(loadDutyHistory());
-    }
-    showToast(`Kasir ${newCashier.name} (NIS: ${newCashier.nis}) berhasil ditambahkan ke sistem!`, 'success');
-  };
-
-  // Delete cashier from roster
-  const handleDeleteCashier = (cashierId: string) => {
-    const updated = roster.filter(c => c.id !== cashierId);
-    setRoster(updated);
-    saveCashiersRoster(updated);
-    showToast('Data kasir telah dihapus dari sistem', 'info');
-  };
-
-  // Logout handler
-  const handleLogout = () => {
-    clearAuthUser();
-    setCurrentUser(null);
-    setIsLogoutConfirmOpen(false);
-    showToast('Anda telah berhasil keluar dari sistem kasir.', 'info');
-  };
-
   // Toast feedback
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
 
-  const showToast = (message: string, type: 'success' | 'error' | 'info' = 'success') => {
+  const showToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToast({ message, type });
-  };
+  }, []);
 
   useEffect(() => {
     if (!toast) return;
@@ -186,6 +160,39 @@ export default function App() {
     }, 3000);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  // Lightweight / Hemat Animasi Mode
+  const [isLiteMode, setIsLiteMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(LITE_MODE_STORAGE_KEY);
+      if (saved !== null) return saved === 'true';
+      return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      document.documentElement.classList.toggle('lite-mode', isLiteMode);
+      localStorage.setItem(LITE_MODE_STORAGE_KEY, String(isLiteMode));
+    } catch (e) {
+      console.warn('Failed to apply lite mode:', e);
+    }
+  }, [isLiteMode]);
+
+  const handleToggleLiteMode = useCallback(() => {
+    setIsLiteMode(prev => {
+      const next = !prev;
+      showToast(
+        next
+          ? 'Mode Ringan diaktifkan (animasi & efek blur dikurangi)'
+          : 'Mode Ringan dinonaktifkan',
+        'info'
+      );
+      return next;
+    });
+  }, [showToast]);
 
   // Dark Mode
   const [isDarkMode, setIsDarkMode] = useState<boolean>(() => {
@@ -212,21 +219,208 @@ export default function App() {
     }
   }, [isDarkMode]);
 
-  const handleToggleTheme = () => {
+  const handleToggleTheme = useCallback(() => {
     setIsDarkMode(prev => {
       const next = !prev;
       showToast(next ? 'Mode Gelap diaktifkan' : 'Mode Terang diaktifkan', 'info');
       return next;
     });
+  }, [showToast]);
+
+  // Unified Google Sheets Auto-Sync Engine (Variable-change 2s debounce + 30s periodic sync)
+  const [sheetsConfig, setSheetsConfig] = useState<GoogleSheetsConfig>(getGoogleSheetsConfig);
+  const [sheetsSyncStatus, setSheetsSyncStatus] = useState<SheetsSyncStatus>(() => {
+    const cfg = getGoogleSheetsConfig();
+    if (!cfg.autoSyncOnTransaction || !cfg.webhookUrl) return 'idle';
+    return cfg.lastSyncStatus === 'success' ? 'synced' : cfg.lastSyncStatus === 'failed' ? 'error' : 'idle';
+  });
+
+  useEffect(() => {
+    const handleConfigChange = (e: Event) => {
+      const custom = e as CustomEvent<GoogleSheetsConfig>;
+      const nextCfg = custom.detail || getGoogleSheetsConfig();
+      setSheetsConfig(nextCfg);
+    };
+    window.addEventListener(SHEETS_CONFIG_EVENT, handleConfigChange);
+    return () => window.removeEventListener(SHEETS_CONFIG_EVENT, handleConfigChange);
+  }, []);
+
+  const syncSnapshot = useMemo(
+    () => computeSyncSnapshot(products, transactions),
+    [products, transactions]
+  );
+
+  const latestSyncDataRef = useRef({
+    products,
+    transactions,
+    syncSnapshot,
+    webhookUrl: sheetsConfig.webhookUrl
+  });
+  latestSyncDataRef.current = {
+    products,
+    transactions,
+    syncSnapshot,
+    webhookUrl: sheetsConfig.webhookUrl
   };
+
+  const inFlightSyncRef = useRef(false);
+  const lastSyncedHashRef = useRef<string | null>(sheetsConfig.lastSyncHash || null);
+
+  const executeBackgroundSheetsSync = useCallback(async (trigger: SyncTriggerType) => {
+    const { products: curProducts, transactions: curTrx, syncSnapshot: curSnap, webhookUrl } =
+      latestSyncDataRef.current;
+
+    if (!webhookUrl || !webhookUrl.trim().startsWith('http')) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (inFlightSyncRef.current) return;
+
+    inFlightSyncRef.current = true;
+    setSheetsSyncStatus('syncing');
+
+    try {
+      const res = await syncToGoogleSheetsWebhook(
+        webhookUrl,
+        curProducts,
+        curTrx,
+        curSnap.summaryMetrics,
+        trigger,
+        curSnap.fingerprint
+      );
+      if (res.success) {
+        lastSyncedHashRef.current = curSnap.fingerprint;
+        setSheetsSyncStatus('synced');
+      } else {
+        setSheetsSyncStatus('error');
+      }
+    } catch (err) {
+      console.warn('Auto-sync Google Sheets error:', err);
+      setSheetsSyncStatus('error');
+    } finally {
+      inFlightSyncRef.current = false;
+    }
+  }, []);
+
+  // 1) Variable-change detector (stok barang, riwayat transaksi, dan item statistik) with 2s debounce
+  useEffect(() => {
+    if (!currentUser) return;
+    if (!sheetsConfig.autoSyncOnTransaction || !sheetsConfig.webhookUrl.trim()) {
+      setSheetsSyncStatus('idle');
+      return;
+    }
+
+    if (syncSnapshot.fingerprint === lastSyncedHashRef.current) {
+      return;
+    }
+
+    setSheetsSyncStatus(prev => (prev === 'syncing' ? prev : 'pending'));
+
+    const timer = window.setTimeout(() => {
+      executeBackgroundSheetsSync('auto-change');
+    }, 2000);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    currentUser,
+    sheetsConfig.autoSyncOnTransaction,
+    sheetsConfig.webhookUrl,
+    syncSnapshot.fingerprint,
+    executeBackgroundSheetsSync
+  ]);
+
+  // 2) 30-second periodic background sync when auto-sync is enabled
+  useEffect(() => {
+    if (!currentUser) return;
+    if (!sheetsConfig.autoSyncOnTransaction || !sheetsConfig.webhookUrl.trim()) {
+      return;
+    }
+
+    const intervalMs = Math.max(15, sheetsConfig.periodicIntervalSec || 30) * 1000;
+    const intervalId = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      executeBackgroundSheetsSync('periodic-30s');
+    }, intervalMs);
+
+    return () => window.clearInterval(intervalId);
+  }, [
+    currentUser,
+    sheetsConfig.autoSyncOnTransaction,
+    sheetsConfig.webhookUrl,
+    sheetsConfig.periodicIntervalSec,
+    executeBackgroundSheetsSync
+  ]);
+
+  // Login handler
+  const handleLoginSuccess = useCallback((user: GreenMartUser, makeActiveCashier: boolean, shift: CashierShiftType) => {
+    saveAuthUser(user);
+    setCurrentUser(user);
+
+    if (makeActiveCashier) {
+      const cashierProfile = ensureUserInRoster(user, shift);
+      setActiveCashier(cashierProfile);
+      setActiveCashierState(cashierProfile);
+      setRoster(loadCashiersRoster());
+      setDutyLogs(loadDutyHistory());
+      showToast(`Selamat bertugas, ${user.name} (NIS: ${user.nis})! Shift ${shift} aktif.`, 'success');
+    } else {
+      showToast(`Selamat datang, ${user.name} (NIS: ${user.nis})!`, 'success');
+    }
+  }, [showToast]);
+
+  // Switch active on-duty cashier
+  const handleSelectActiveCashier = useCallback((cashier: CashierProfile) => {
+    setActiveCashier(cashier);
+    setActiveCashierState(cashier);
+    setRoster(loadCashiersRoster());
+    setDutyLogs(loadDutyHistory());
+    showToast(`Kasir bertugas diubah menjadi: ${cashier.name} (Shift ${cashier.shift})`, 'success');
+  }, [showToast]);
+
+  // Add new cashier to roster
+  const handleAddNewCashier = useCallback((newCashierData: Omit<CashierProfile, 'id' | 'addedAt'>) => {
+    const newCashier: CashierProfile = {
+      ...newCashierData,
+      id: `csh-${Date.now()}`,
+      addedAt: new Date().toISOString().split('T')[0]
+    };
+    setRoster(prev => {
+      const updated = [newCashier, ...prev];
+      saveCashiersRoster(updated);
+      return updated;
+    });
+
+    if (newCashierData.isActiveDuty) {
+      setActiveCashier(newCashier);
+      setActiveCashierState(newCashier);
+      setDutyLogs(loadDutyHistory());
+    }
+    showToast(`Kasir ${newCashier.name} (NIS: ${newCashier.nis}) berhasil ditambahkan ke sistem!`, 'success');
+  }, [showToast]);
+
+  // Delete cashier from roster
+  const handleDeleteCashier = useCallback((cashierId: string) => {
+    setRoster(prev => {
+      const updated = prev.filter(c => c.id !== cashierId);
+      saveCashiersRoster(updated);
+      return updated;
+    });
+    showToast('Data kasir telah dihapus dari sistem', 'info');
+  }, [showToast]);
+
+  // Logout handler
+  const handleLogout = useCallback(() => {
+    clearAuthUser();
+    setCurrentUser(null);
+    setIsLogoutConfirmOpen(false);
+    showToast('Anda telah berhasil keluar dari sistem kasir.', 'info');
+  }, [showToast]);
 
   // Keyboard Shortcuts Listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const isModifier = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
-      const target = e.target as HTMLElement | null;
-      const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT');
 
       if (isModifier && key === 'k') {
         e.preventDefault();
@@ -272,11 +466,10 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [handleToggleTheme, showToast]);
 
-  // Transaction Completion Handler (Cuts product stock atomicity)
-  const handleCompleteTransaction = (newTrx: GreenMartTransaction) => {
-    // 1. Cut stock for each item in the transaction
+  // Transaction Completion Handler (Cuts product stock atomically; unified auto-sync watches state snapshot)
+  const handleCompleteTransaction = useCallback((newTrx: GreenMartTransaction) => {
     setProducts(prevProducts => {
       return prevProducts.map(prod => {
         const itemSold = newTrx.items.find(i => i.productId === prod.id || i.barcode === prod.barcode);
@@ -292,86 +485,75 @@ export default function App() {
       });
     });
 
-    // 2. Prepend transaction to transaction history
     setTransactions(prev => [newTrx, ...prev]);
-
-    // 3. Auto-sync to Google Spreadsheet if enabled
-    try {
-      const gsConfig = getGoogleSheetsConfig();
-      if (gsConfig.autoSyncOnTransaction && gsConfig.webhookUrl) {
-        const updatedTrx = [newTrx, ...transactions];
-        syncToGoogleSheetsWebhook(gsConfig.webhookUrl, products, updatedTrx).catch(err => {
-          console.warn('Background auto-sync to Google Sheets failed:', err);
-        });
-      }
-    } catch (e) {
-      console.warn('Auto-sync execution error:', e);
-    }
-
     showToast(`Transaksi ${newTrx.invoiceNumber} berhasil! Stok telah dipotong.`, 'success');
-  };
+  }, [showToast]);
 
   // Cancel Transaction Handler (Restores product stock)
-  const handleCancelTransaction = (trxId: string) => {
-    const trxToCancel = transactions.find(t => t.id === trxId);
-    if (!trxToCancel) return;
+  const handleCancelTransaction = useCallback((trxId: string) => {
+    setTransactions(prev => {
+      const trxToCancel = prev.find(t => t.id === trxId);
+      if (!trxToCancel) return prev;
 
-    // Restore stock
-    setProducts(prevProducts => {
-      return prevProducts.map(prod => {
-        const itemRestored = trxToCancel.items.find(i => i.productId === prod.id || i.barcode === prod.barcode);
-        if (itemRestored) {
-          return {
-            ...prod,
-            stock: prod.stock + itemRestored.qty,
-            updatedAt: new Date().toISOString()
-          };
-        }
-        return prod;
-      });
+      setProducts(prevProducts =>
+        prevProducts.map(prod => {
+          const itemRestored = trxToCancel.items.find(i => i.productId === prod.id || i.barcode === prod.barcode);
+          if (itemRestored) {
+            return {
+              ...prod,
+              stock: prod.stock + itemRestored.qty,
+              updatedAt: new Date().toISOString()
+            };
+          }
+          return prod;
+        })
+      );
+
+      showToast(`Transaksi ${trxToCancel.invoiceNumber} dibatalkan & stok dikembalikan`, 'info');
+      return prev.filter(t => t.id !== trxId);
     });
-
-    // Remove from transactions
-    setTransactions(prev => prev.filter(t => t.id !== trxId));
-    showToast(`Transaksi ${trxToCancel.invoiceNumber} dibatalkan & stok dikembalikan`, 'info');
-  };
+  }, [showToast]);
 
   // Bulk Delete Transactions Handler
-  const handleBulkDeleteTransactions = (transactionIds: string[], restoreStock: boolean) => {
+  const handleBulkDeleteTransactions = useCallback((transactionIds: string[], restoreStock: boolean) => {
     if (transactionIds.length === 0) return;
     const count = transactionIds.length;
     const idSet = new Set(transactionIds);
-    const trxsToDelete = transactions.filter(t => idSet.has(t.id));
 
-    if (restoreStock) {
-      // Calculate item quantities to restore
-      const stockRestoreMap = new Map<string, number>();
-      trxsToDelete.forEach(trx => {
-        trx.items.forEach(item => {
-          const key = item.productId || item.barcode;
-          stockRestoreMap.set(key, (stockRestoreMap.get(key) || 0) + item.qty);
+    setTransactions(prev => {
+      if (restoreStock) {
+        const trxsToDelete = prev.filter(t => idSet.has(t.id));
+        const stockRestoreMap = new Map<string, number>();
+        trxsToDelete.forEach(trx => {
+          trx.items.forEach(item => {
+            const key = item.productId || item.barcode;
+            stockRestoreMap.set(key, (stockRestoreMap.get(key) || 0) + item.qty);
+          });
         });
-      });
 
-      setProducts(prev => prev.map(prod => {
-        const restoreQty = (stockRestoreMap.get(prod.id) || 0) + (stockRestoreMap.get(prod.barcode) || 0);
-        if (restoreQty > 0) {
-          return {
-            ...prod,
-            stock: prod.stock + restoreQty,
-            updatedAt: new Date().toISOString()
-          };
-        }
-        return prod;
-      }));
-    }
+        setProducts(prevProducts =>
+          prevProducts.map(prod => {
+            const restoreQty = (stockRestoreMap.get(prod.id) || 0) + (stockRestoreMap.get(prod.barcode) || 0);
+            if (restoreQty > 0) {
+              return {
+                ...prod,
+                stock: prod.stock + restoreQty,
+                updatedAt: new Date().toISOString()
+              };
+            }
+            return prod;
+          })
+        );
+      }
 
-    setTransactions(prev => prev.filter(t => !idSet.has(t.id)));
+      return prev.filter(t => !idSet.has(t.id));
+    });
+
     showToast(`${count} transaksi terpilih berhasil dihapus${restoreStock ? ' & stok produk dikembalikan' : ''}`, 'info');
-  };
+  }, [showToast]);
 
   // Settle Receivable Transaction Handler (Pelunasan Piutang)
-  const handleSettleTransaction = (
+  const handleSettleTransaction = useCallback((
     transactionId: string, 
     settlement: {
       method: 'tunai' | 'qris' | 'transfer';
@@ -380,34 +562,36 @@ export default function App() {
       cashierName?: string;
     }
   ) => {
-    const target = transactions.find(t => t.id === transactionId);
-    if (!target) return;
-
     const now = new Date();
     const settledTimeStr = `${now.toISOString().split('T')[0]} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 
-    setTransactions(prev => prev.map(t => {
-      if (t.id === transactionId) {
-        return {
-          ...t,
-          paymentStatus: 'Lunas',
-          settledAt: settledTimeStr,
-          settledMethod: settlement.method,
-          settledAmount: settlement.amount,
-          settledNotes: settlement.notes || `Lunas via ${settlement.method.toUpperCase()}`,
-          settledByCashier: settlement.cashierName || 'Kasir Utama',
-          cashGiven: Math.max(t.grandTotal, settlement.amount),
-          changeAmount: Math.max(0, settlement.amount - t.grandTotal)
-        };
-      }
-      return t;
-    }));
+    setTransactions(prev => {
+      const target = prev.find(t => t.id === transactionId);
+      if (!target) return prev;
 
-    showToast(`Pelunasan Piutang nota ${target.invoiceNumber} (${target.customerName}) BERHASIL! Status & struk resmi otomatis diperbarui menjadi LUNAS.`, 'success');
-  };
+      showToast(`Pelunasan Piutang nota ${target.invoiceNumber} (${target.customerName}) BERHASIL! Status & struk resmi otomatis diperbarui menjadi LUNAS.`, 'success');
+
+      return prev.map(t => {
+        if (t.id === transactionId) {
+          return {
+            ...t,
+            paymentStatus: 'Lunas',
+            settledAt: settledTimeStr,
+            settledMethod: settlement.method,
+            settledAmount: settlement.amount,
+            settledNotes: settlement.notes || `Lunas via ${settlement.method.toUpperCase()}`,
+            settledByCashier: settlement.cashierName || 'Kasir Utama',
+            cashGiven: Math.max(t.grandTotal, settlement.amount),
+            changeAmount: Math.max(0, settlement.amount - t.grandTotal)
+          };
+        }
+        return t;
+      });
+    });
+  }, [showToast]);
 
   // Product CRUD
-  const handleAddProduct = (newProduct: Omit<GreenMartProduct, 'id'>) => {
+  const handleAddProduct = useCallback((newProduct: Omit<GreenMartProduct, 'id'>) => {
     const id = `prod-${Date.now()}`;
     const product: GreenMartProduct = {
       ...newProduct,
@@ -415,67 +599,81 @@ export default function App() {
     };
     setProducts(prev => [product, ...prev]);
     showToast(`Produk "${product.name}" berhasil ditambahkan ke database`, 'success');
-  };
+  }, [showToast]);
 
-  const handleUpdateProduct = (updated: GreenMartProduct) => {
+  const handleUpdateProduct = useCallback((updated: GreenMartProduct) => {
     setProducts(prev => prev.map(p => p.id === updated.id ? updated : p));
     showToast(`Produk "${updated.name}" berhasil diperbarui`, 'success');
-  };
+  }, [showToast]);
 
-  const handleDeleteProduct = (productId: string) => {
-    const found = products.find(p => p.id === productId);
-    setProducts(prev => prev.filter(p => p.id !== productId));
-    showToast(`Produk "${found?.name || ''}" telah dihapus`, 'info');
-  };
+  const handleDeleteProduct = useCallback((productId: string) => {
+    setProducts(prev => {
+      const found = prev.find(p => p.id === productId);
+      showToast(`Produk "${found?.name || ''}" telah dihapus`, 'info');
+      return prev.filter(p => p.id !== productId);
+    });
+  }, [showToast]);
 
   // Bulk Delete Products Handler
-  const handleBulkDeleteProducts = (productIds: string[]) => {
+  const handleBulkDeleteProducts = useCallback((productIds: string[]) => {
     if (productIds.length === 0) return;
     const count = productIds.length;
     const idSet = new Set(productIds);
     setProducts(prev => prev.filter(p => !idSet.has(p.id)));
     showToast(`${count} produk berhasil dihapus dari inventori stok`, 'info');
-  };
+  }, [showToast]);
 
-  const handleRestock = (productId: string, quantity: number) => {
-    setProducts(prev => prev.map(p => {
-      if (p.id === productId) {
-        return {
-          ...p,
-          stock: p.stock + quantity,
-          updatedAt: new Date().toISOString()
-        };
-      }
-      return p;
-    }));
-    const found = products.find(p => p.id === productId);
-    showToast(`Stok ${found?.name || ''} ditambah +${quantity} unit`, 'success');
-  };
+  const handleRestock = useCallback((productId: string, quantity: number) => {
+    setProducts(prev => {
+      const found = prev.find(p => p.id === productId);
+      showToast(`Stok ${found?.name || ''} ditambah +${quantity} unit`, 'success');
+      return prev.map(p => {
+        if (p.id === productId) {
+          return {
+            ...p,
+            stock: p.stock + quantity,
+            updatedAt: new Date().toISOString()
+          };
+        }
+        return p;
+      });
+    });
+  }, [showToast]);
 
   // Reconcile Stocks from Stock Opname Audit
-  const handleReconcileStocks = (updatedProducts: GreenMartProduct[]) => {
+  const handleReconcileStocks = useCallback((updatedProducts: GreenMartProduct[]) => {
     setProducts(updatedProducts);
     try {
-      localStorage.setItem('greenmart_products_v2', JSON.stringify(updatedProducts));
+      localStorage.setItem(PRODUCTS_STORAGE_KEY, JSON.stringify(updatedProducts));
     } catch (e) {
       console.warn('Failed to persist reconciled products:', e);
     }
     showToast(`Berhasil merekonsiliasi stok fisik ke dalam sistem (${updatedProducts.length} barang)!`, 'success');
-  };
+  }, [showToast]);
 
-  // Count low stock items
-  const lowStockCount = products.filter(p => p.stock <= p.minStock).length;
+  const openDeployModal = useCallback(() => setIsDeployModalOpen(true), []);
+  const openShortcutsModal = useCallback(() => setIsShortcutsOpen(true), []);
+  const openGoogleSheetsModal = useCallback(() => setIsGoogleSheetsModalOpen(true), []);
+  const openCashierDutyModal = useCallback(() => setIsCashierDutyModalOpen(true), []);
+  const openLogoutConfirmModal = useCallback(() => setIsLogoutConfirmOpen(true), []);
+
+  // Memoized counters
+  const lowStockCount = useMemo(
+    () => products.filter(p => p.stock <= p.minStock).length,
+    [products]
+  );
   
-  // Count today's transactions
-  const todayStr = new Date().toISOString().split('T')[0];
-  const totalTransactionsToday = transactions.filter(t => t.date === todayStr).length;
+  const totalTransactionsToday = useMemo(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    return transactions.filter(t => t.date === todayStr).length;
+  }, [transactions]);
 
   // Check login authentication
   if (!currentUser) {
     return (
       <div className="min-h-screen bg-slate-900">
         {toast && (
-          <div className="fixed top-4 right-4 z-60 animate-in slide-in-from-top-3 duration-200">
+          <div className="fixed top-4 right-4 z-60">
             <div className={`px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs font-bold ${
               toast.type === 'success'
                 ? 'bg-emerald-600 text-white shadow-emerald-600/30'
@@ -503,7 +701,7 @@ export default function App() {
       
       {/* Toast Feedback */}
       {toast && (
-        <div className="fixed top-4 right-4 z-60 animate-in slide-in-from-top-3 duration-200">
+        <div className="fixed top-4 right-4 z-60">
           <div className={`px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs font-bold ${
             toast.type === 'success'
               ? 'bg-emerald-600 text-white shadow-emerald-600/30'
@@ -530,83 +728,91 @@ export default function App() {
         totalTransactionsToday={totalTransactionsToday}
         isDarkMode={isDarkMode}
         onToggleTheme={handleToggleTheme}
-        onOpenDeployModal={() => setIsDeployModalOpen(true)}
-        onOpenShortcuts={() => setIsShortcutsOpen(true)}
-        onOpenGoogleSheetsModal={() => setIsGoogleSheetsModalOpen(true)}
+        isLiteMode={isLiteMode}
+        onToggleLiteMode={handleToggleLiteMode}
+        sheetsSyncStatus={sheetsSyncStatus}
+        autoSyncEnabled={Boolean(sheetsConfig.autoSyncOnTransaction && sheetsConfig.webhookUrl)}
+        onOpenDeployModal={openDeployModal}
+        onOpenShortcuts={openShortcutsModal}
+        onOpenGoogleSheetsModal={openGoogleSheetsModal}
         activeCashier={activeCashier}
         currentUser={currentUser}
-        onOpenCashierDutyModal={() => setIsCashierDutyModalOpen(true)}
-        onLogout={() => setIsLogoutConfirmOpen(true)}
+        onOpenCashierDutyModal={openCashierDutyModal}
+        onLogout={openLogoutConfirmModal}
       />
 
-      {/* Main Content Area */}
+      {/* Main Content Area (Lazy Code-Split Tabs) */}
       <main className={`max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 w-full min-w-0 flex-1 flex flex-col ${
         activeTab === 'cashier'
           ? 'py-2 sm:py-2.5 lg:h-[calc(100vh-3.75rem)] lg:overflow-hidden'
           : 'py-5 sm:py-7 overflow-x-hidden'
       }`}>
-        
-        {activeTab === 'cashier' && (
-          <GreenMartCashier
-            products={products}
-            onCompleteTransaction={handleCompleteTransaction}
-            onOpenDeployModal={() => setIsDeployModalOpen(true)}
-            onDeleteProduct={handleDeleteProduct}
-            onAddProduct={handleAddProduct}
-            activeCashier={activeCashier}
-            onOpenCashierModal={() => setIsCashierDutyModalOpen(true)}
-          />
-        )}
+        <Suspense fallback={<TabLoadingFallback />}>
+          {activeTab === 'cashier' && (
+            <GreenMartCashier
+              products={products}
+              onCompleteTransaction={handleCompleteTransaction}
+              onOpenDeployModal={openDeployModal}
+              onDeleteProduct={handleDeleteProduct}
+              onAddProduct={handleAddProduct}
+              activeCashier={activeCashier}
+              onOpenCashierModal={openCashierDutyModal}
+            />
+          )}
 
-        {activeTab === 'inventory' && (
-          <GreenMartInventory
-            products={products}
-            onAddProduct={handleAddProduct}
-            onUpdateProduct={handleUpdateProduct}
-            onDeleteProduct={handleDeleteProduct}
-            onBulkDeleteProducts={handleBulkDeleteProducts}
-            onRestock={handleRestock}
-            activeCashier={activeCashier}
-            onShowToast={showToast}
-            onOpenGoogleSheetsModal={() => setIsGoogleSheetsModalOpen(true)}
-            onReconcileStocks={handleReconcileStocks}
-          />
-        )}
+          {activeTab === 'inventory' && (
+            <GreenMartInventory
+              products={products}
+              onAddProduct={handleAddProduct}
+              onUpdateProduct={handleUpdateProduct}
+              onDeleteProduct={handleDeleteProduct}
+              onBulkDeleteProducts={handleBulkDeleteProducts}
+              onRestock={handleRestock}
+              activeCashier={activeCashier}
+              onShowToast={showToast}
+              onOpenGoogleSheetsModal={openGoogleSheetsModal}
+              onReconcileStocks={handleReconcileStocks}
+            />
+          )}
 
-        {activeTab === 'history' && (
-          <GreenMartTransactionHistory
-            transactions={transactions}
-            onCancelTransaction={handleCancelTransaction}
-            onBulkDeleteTransactions={handleBulkDeleteTransactions}
-            onSettleTransaction={handleSettleTransaction}
-            activeCashier={activeCashier}
-            onShowToast={showToast}
-            onOpenGoogleSheetsModal={() => setIsGoogleSheetsModalOpen(true)}
-          />
-        )}
+          {activeTab === 'history' && (
+            <GreenMartTransactionHistory
+              transactions={transactions}
+              onCancelTransaction={handleCancelTransaction}
+              onBulkDeleteTransactions={handleBulkDeleteTransactions}
+              onSettleTransaction={handleSettleTransaction}
+              activeCashier={activeCashier}
+              onShowToast={showToast}
+              onOpenGoogleSheetsModal={openGoogleSheetsModal}
+            />
+          )}
 
-        {activeTab === 'statistics' && (
-          <GreenMartStatisticsDashboard
-            products={products}
-            transactions={transactions}
-            onShowToast={showToast}
-            onOpenGoogleSheetsModal={() => setIsGoogleSheetsModalOpen(true)}
-          />
-        )}
-
+          {activeTab === 'statistics' && (
+            <GreenMartStatisticsDashboard
+              products={products}
+              transactions={transactions}
+              onShowToast={showToast}
+              onOpenGoogleSheetsModal={openGoogleSheetsModal}
+            />
+          )}
+        </Suspense>
       </main>
 
-      {/* Cashier Duty & Shift Modal */}
-      <GreenMartCashierDutyModal
-        isOpen={isCashierDutyModalOpen}
-        onClose={() => setIsCashierDutyModalOpen(false)}
-        activeCashier={activeCashier}
-        roster={roster}
-        dutyLogs={dutyLogs}
-        onSelectActiveCashier={handleSelectActiveCashier}
-        onAddNewCashier={handleAddNewCashier}
-        onDeleteCashier={handleDeleteCashier}
-      />
+      {/* Lazy-Mounted Secondary Modals (Loaded Only When Opened) */}
+      {isCashierDutyModalOpen && (
+        <Suspense fallback={null}>
+          <GreenMartCashierDutyModal
+            isOpen={isCashierDutyModalOpen}
+            onClose={() => setIsCashierDutyModalOpen(false)}
+            activeCashier={activeCashier}
+            roster={roster}
+            dutyLogs={dutyLogs}
+            onSelectActiveCashier={handleSelectActiveCashier}
+            onAddNewCashier={handleAddNewCashier}
+            onDeleteCashier={handleDeleteCashier}
+          />
+        </Suspense>
+      )}
 
       {/* Logout Confirm Modal */}
       <GreenMartConfirmModal
@@ -620,28 +826,37 @@ export default function App() {
         onCancel={() => setIsLogoutConfirmOpen(false)}
       />
 
-      {/* Deploy XAMPP & VirtualBox Modal */}
-      <GreenMartDeployModal
-        isOpen={isDeployModalOpen}
-        onClose={() => setIsDeployModalOpen(false)}
-        products={products}
-        transactions={transactions}
-      />
+      {isDeployModalOpen && (
+        <Suspense fallback={null}>
+          <GreenMartDeployModal
+            isOpen={isDeployModalOpen}
+            onClose={() => setIsDeployModalOpen(false)}
+            products={products}
+            transactions={transactions}
+          />
+        </Suspense>
+      )}
 
-      {/* Keyboard Shortcuts Modal */}
-      <KeyboardShortcutsModal
-        isOpen={isShortcutsOpen}
-        onClose={() => setIsShortcutsOpen(false)}
-      />
+      {isShortcutsOpen && (
+        <Suspense fallback={null}>
+          <KeyboardShortcutsModal
+            isOpen={isShortcutsOpen}
+            onClose={() => setIsShortcutsOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      {/* Google Spreadsheet Integration & Sync Modal */}
-      <GreenMartGoogleSheetsModal
-        isOpen={isGoogleSheetsModalOpen}
-        onClose={() => setIsGoogleSheetsModalOpen(false)}
-        products={products}
-        transactions={transactions}
-        onShowToast={showToast}
-      />
+      {isGoogleSheetsModalOpen && (
+        <Suspense fallback={null}>
+          <GreenMartGoogleSheetsModal
+            isOpen={isGoogleSheetsModalOpen}
+            onClose={() => setIsGoogleSheetsModalOpen(false)}
+            products={products}
+            transactions={transactions}
+            onShowToast={showToast}
+          />
+        </Suspense>
+      )}
 
       {/* Footer */}
       <footer className={`border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-3 sm:py-4 px-4 text-center text-xs text-slate-500 dark:text-slate-400 ${
@@ -660,7 +875,7 @@ export default function App() {
           <div className="flex items-center gap-3 text-[11px]">
             <button 
               type="button" 
-              onClick={() => setIsDeployModalOpen(true)}
+              onClick={openDeployModal}
               className="text-emerald-600 dark:text-emerald-400 font-bold hover:underline"
             >
               Cadangkan &amp; Unduh Berkas Sistem (.ZIP)
@@ -668,7 +883,7 @@ export default function App() {
             <span>&bull;</span>
             <button 
               type="button" 
-              onClick={() => setIsShortcutsOpen(true)}
+              onClick={openShortcutsModal}
               className="hover:underline"
             >
               Shortcuts (Ctrl+/)

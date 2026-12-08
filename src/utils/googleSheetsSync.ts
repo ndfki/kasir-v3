@@ -1,24 +1,49 @@
-import * as XLSX from 'xlsx';
 import { GreenMartProduct, GreenMartTransaction } from '../types';
+import { calculateGreenMartStatistics } from '../data/greenmartData';
+
+export type SyncTriggerType = 'auto-change' | 'periodic-30s' | 'manual';
+
+export interface GoogleSheetsSummaryMetrics {
+  totalRevenue: number;
+  totalHpp: number;
+  netProfit: number;
+  profitMargin: number;
+  totalTrx: number;
+  meanAov: number;
+  bestSellerModus: string;
+  totalUnitsSold?: number;
+  totalPhysicalStock?: number;
+}
 
 export interface GoogleSheetsConfig {
   webhookUrl: string;
   autoSyncOnTransaction: boolean;
+  periodicIntervalSec?: number;
   lastSyncTimestamp: string | null;
   lastSyncStatus: 'success' | 'failed' | null;
+  lastSyncTrigger?: SyncTriggerType | null;
+  lastSyncHash?: string | null;
   lastSyncCount: {
     products: number;
     transactions: number;
+    totalRevenue?: number;
   } | null;
 }
 
 const STORAGE_KEY = 'greenmart_google_sheets_config_v1';
+export const SHEETS_CONFIG_EVENT = 'greenmart-sheets-config-changed';
 
 export function getGoogleSheetsConfig(): GoogleSheetsConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      return {
+        periodicIntervalSec: 30,
+        lastSyncTrigger: null,
+        lastSyncHash: null,
+        ...parsed
+      };
     }
   } catch (e) {
     console.warn('Failed to load Google Sheets config:', e);
@@ -26,8 +51,11 @@ export function getGoogleSheetsConfig(): GoogleSheetsConfig {
   return {
     webhookUrl: '',
     autoSyncOnTransaction: false,
+    periodicIntervalSec: 30,
     lastSyncTimestamp: null,
     lastSyncStatus: null,
+    lastSyncTrigger: null,
+    lastSyncHash: null,
     lastSyncCount: null
   };
 }
@@ -37,28 +65,84 @@ export function saveGoogleSheetsConfig(config: Partial<GoogleSheetsConfig>): Goo
   const updated: GoogleSheetsConfig = { ...current, ...config };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(SHEETS_CONFIG_EVENT, { detail: updated }));
+    }
   } catch (e) {
     console.warn('Failed to save Google Sheets config:', e);
   }
   return updated;
 }
 
+function fnv1aHash(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Compute deterministic fingerprint across inventory variables, transaction history, and statistical items
+ */
+export function computeSyncSnapshot(
+  products: GreenMartProduct[],
+  transactions: GreenMartTransaction[]
+): { fingerprint: string; summaryMetrics: GoogleSheetsSummaryMetrics } {
+  const stats = calculateGreenMartStatistics(transactions);
+  let totalHpp = 0;
+  let totalPhysicalStock = 0;
+  const prodParts: string[] = new Array(products.length);
+
+  for (let i = 0; i < products.length; i++) {
+    const p = products[i];
+    totalHpp += p.stock * p.costPrice;
+    totalPhysicalStock += p.stock;
+    prodParts[i] = `${p.id}:${p.barcode}:${p.name}:${p.category}:${p.costPrice}:${p.sellingPrice}:${p.stock}:${p.minStock}:${p.unit}`;
+  }
+
+  const trxParts: string[] = new Array(transactions.length);
+  for (let i = 0; i < transactions.length; i++) {
+    const t = transactions[i];
+    trxParts[i] = `${t.id}:${t.invoiceNumber}:${t.date}:${t.time}:${t.grandTotal}:${t.paymentStatus}:${t.settledAt || ''}:${t.totalItemsCount}`;
+  }
+
+  const bestSellerModus = stats.topProductModus
+    ? `${stats.topProductModus.productName} (${stats.topProductModus.totalQtySold} ${products.find(p => p.id === stats.topProductModus?.productId)?.unit || 'unit'})`
+    : '-';
+
+  const summaryMetrics: GoogleSheetsSummaryMetrics = {
+    totalRevenue: stats.totalRevenue,
+    totalHpp,
+    netProfit: stats.totalProfit,
+    profitMargin: stats.profitMarginPercent,
+    totalTrx: stats.totalTransactions,
+    meanAov: stats.meanRevenuePerTransaction,
+    bestSellerModus,
+    totalUnitsSold: stats.totalUnitsSold,
+    totalPhysicalStock
+  };
+
+  const statSig = `${summaryMetrics.totalRevenue}|${summaryMetrics.totalHpp}|${summaryMetrics.netProfit}|${summaryMetrics.profitMargin}|${summaryMetrics.totalTrx}|${summaryMetrics.meanAov}|${summaryMetrics.bestSellerModus}|${summaryMetrics.totalUnitsSold}|${summaryMetrics.totalPhysicalStock}`;
+  const rawComposite = `${products.length}#${prodParts.join(';')}|${transactions.length}#${trxParts.join(';')}|${statSig}`;
+
+  return {
+    fingerprint: `${products.length}-${transactions.length}-${fnv1aHash(rawComposite)}`,
+    summaryMetrics
+  };
+}
+
 /**
  * Generate formatted multi-sheet Excel file (.xlsx) natively compatible with Google Sheets import
+ * Dynamically loads xlsx only on demand to keep initial app bundle lightweight.
  */
-export function exportMultiSheetForGoogleSheets(
+export async function exportMultiSheetForGoogleSheets(
   products: GreenMartProduct[],
   transactions: GreenMartTransaction[],
-  summaryMetrics?: {
-    totalRevenue: number;
-    totalHpp: number;
-    netProfit: number;
-    profitMargin: number;
-    totalTrx: number;
-    meanAov: number;
-    bestSellerModus: string;
-  }
-): void {
+  summaryMetrics?: GoogleSheetsSummaryMetrics
+): Promise<void> {
+  const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new();
 
   // 1. SHEET STOK BARANG
@@ -364,27 +448,32 @@ function doPost(e) {
     var statRows = [
       ['REKAPITULASI SISTEM KASIR GREENMART POS BATANG', ''],
       ['Waktu Terakhir Sinkronisasi', timestamp.toISOString()],
+      ['Pemicu Sinkronisasi', payload.syncTrigger || 'manual'],
       ['Status Koneksi', 'TERHUBUNG AKTIF'],
       [''],
       ['PARAMETER STATISTIK', 'NILAI'],
       ['Total Produk Terdaftar (SKU)', (payload.inventory || []).length],
+      ['Total Stok Fisik Gudang (Unit)', (payload.statistics && payload.statistics.totalPhysicalStock) || 0],
       ['Total Nota Transaksi', (payload.transactions || []).length],
+      ['Total Unit Terjual', (payload.statistics && payload.statistics.totalUnitsSold) || 0],
       ['Total Omset Belanja (Rp)', (payload.statistics && payload.statistics.totalRevenue) || 0],
       ['Total Modal Aset HPP (Rp)', (payload.statistics && payload.statistics.totalHpp) || 0],
       ['Estimasi Laba Bersih (Rp)', (payload.statistics && payload.statistics.netProfit) || 0],
+      ['Margin Laba (%)', ((payload.statistics && payload.statistics.profitMargin) || 0) + '%'],
       ['Modus Produk Terlaris', (payload.statistics && payload.statistics.bestSellerModus) || '-'],
       ['Rata-Rata per Nota (Mean)', (payload.statistics && payload.statistics.meanAov) || 0]
     ];
     
     statSheet.getRange(1, 1, statRows.length, 2).setValues(statRows);
     statSheet.getRange(1, 1, 1, 2).setBackground('#10b981').setFontColor('#ffffff').setFontWeight('bold');
-    statSheet.getRange(5, 1, 1, 2).setBackground('#e2e8f0').setFontWeight('bold');
+    statSheet.getRange(6, 1, 1, 2).setBackground('#e2e8f0').setFontWeight('bold');
     statSheet.autoResizeColumns(1, 2);
 
     return ContentService.createTextOutput(JSON.stringify({
       status: 'success',
       message: 'Data GreenMart berhasil disinkronkan ke Google Spreadsheet!',
       syncedAt: timestamp.toISOString(),
+      syncTrigger: payload.syncTrigger || 'manual',
       counts: {
         products: (payload.inventory || []).length,
         transactions: (payload.transactions || []).length
@@ -415,35 +504,42 @@ export async function syncToGoogleSheetsWebhook(
   webhookUrl: string,
   products: GreenMartProduct[],
   transactions: GreenMartTransaction[],
-  summaryMetrics?: {
-    totalRevenue: number;
-    totalHpp: number;
-    netProfit: number;
-    profitMargin: number;
-    totalTrx: number;
-    meanAov: number;
-    bestSellerModus: string;
-  }
-): Promise<{ success: boolean; message: string; details?: any }> {
+  summaryMetrics?: GoogleSheetsSummaryMetrics,
+  trigger: SyncTriggerType = 'manual',
+  snapshotHash?: string
+): Promise<{ success: boolean; message: string; hash: string; details?: any }> {
+  const computed = summaryMetrics && snapshotHash
+    ? { fingerprint: snapshotHash, summaryMetrics }
+    : computeSyncSnapshot(products, transactions);
+
+  const effectiveMetrics = summaryMetrics || computed.summaryMetrics;
+  const effectiveHash = snapshotHash || computed.fingerprint;
+
   if (!webhookUrl || !webhookUrl.trim().startsWith('http')) {
     return {
       success: false,
+      hash: effectiveHash,
       message: 'URL Webhook Google Apps Script belum valid. Silakan tempelkan URL Web App.'
     };
   }
 
   const payload = {
     timestamp: new Date().toISOString(),
+    syncTrigger: trigger,
+    snapshotHash: effectiveHash,
     storeName: 'GreenMart Supermarket & POS Batang',
     inventory: products,
     transactions: transactions,
     statistics: {
-      totalRevenue: summaryMetrics?.totalRevenue ?? transactions.reduce((s, t) => s + t.grandTotal, 0),
-      totalHpp: summaryMetrics?.totalHpp ?? products.reduce((s, p) => s + p.stock * p.costPrice, 0),
-      netProfit: summaryMetrics?.netProfit ?? Math.max(0, (summaryMetrics?.totalRevenue || 0) * 0.22),
-      bestSellerModus: summaryMetrics?.bestSellerModus || products[0]?.name || '-',
-      meanAov: transactions.length > 0 ? Math.round((summaryMetrics?.totalRevenue || 0) / transactions.length) : 0,
-      totalTrx: transactions.length
+      totalRevenue: effectiveMetrics.totalRevenue,
+      totalHpp: effectiveMetrics.totalHpp,
+      netProfit: effectiveMetrics.netProfit,
+      profitMargin: effectiveMetrics.profitMargin,
+      bestSellerModus: effectiveMetrics.bestSellerModus,
+      meanAov: effectiveMetrics.meanAov,
+      totalTrx: effectiveMetrics.totalTrx,
+      totalUnitsSold: effectiveMetrics.totalUnitsSold ?? 0,
+      totalPhysicalStock: effectiveMetrics.totalPhysicalStock ?? products.reduce((s, p) => s + p.stock, 0)
     }
   };
 
@@ -465,13 +561,17 @@ export async function syncToGoogleSheetsWebhook(
       saveGoogleSheetsConfig({
         lastSyncTimestamp: new Date().toISOString(),
         lastSyncStatus: 'success',
+        lastSyncTrigger: trigger,
+        lastSyncHash: effectiveHash,
         lastSyncCount: {
           products: products.length,
-          transactions: transactions.length
+          transactions: transactions.length,
+          totalRevenue: effectiveMetrics.totalRevenue
         }
       });
       return {
         success: true,
+        hash: effectiveHash,
         message: data.message || 'Data berhasil disinkronkan ke Google Spreadsheet!',
         details: data
       };
@@ -494,24 +594,30 @@ export async function syncToGoogleSheetsWebhook(
     saveGoogleSheetsConfig({
       lastSyncTimestamp: new Date().toISOString(),
       lastSyncStatus: 'success',
+      lastSyncTrigger: trigger,
+      lastSyncHash: effectiveHash,
       lastSyncCount: {
         products: products.length,
-        transactions: transactions.length
+        transactions: transactions.length,
+        totalRevenue: effectiveMetrics.totalRevenue
       }
     });
 
     return {
       success: true,
+      hash: effectiveHash,
       message: 'Payload data telah dikirimkan ke Google Apps Script Webhook!'
     };
   } catch (directErr: any) {
     console.error('Direct fetch to webhook failed:', directErr);
     saveGoogleSheetsConfig({
       lastSyncTimestamp: new Date().toISOString(),
-      lastSyncStatus: 'failed'
+      lastSyncStatus: 'failed',
+      lastSyncTrigger: trigger
     });
     return {
       success: false,
+      hash: effectiveHash,
       message: `Gagal mengirim data ke Google Sheets: ${directErr?.message || 'Koneksi terputus'}`
     };
   }

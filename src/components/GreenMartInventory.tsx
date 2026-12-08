@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, lazy, Suspense } from 'react';
 import { 
   Package, 
   Plus, 
@@ -18,8 +18,13 @@ import {
 import { GreenMartProduct, CashierProfile } from '../types';
 import { GREENMART_CATEGORIES } from '../data/greenmartData';
 import { GreenMartConfirmModal } from './GreenMartConfirmModal';
-import { GreenMartExportStockPdfModal } from './GreenMartExportStockPdfModal';
-import { GreenMartStockAuditModal } from './GreenMartStockAuditModal';
+
+const GreenMartExportStockPdfModal = lazy(() =>
+  import('./GreenMartExportStockPdfModal').then(m => ({ default: m.GreenMartExportStockPdfModal }))
+);
+const GreenMartStockAuditModal = lazy(() =>
+  import('./GreenMartStockAuditModal').then(m => ({ default: m.GreenMartStockAuditModal }))
+);
 
 interface GreenMartInventoryProps {
   products: GreenMartProduct[];
@@ -34,7 +39,7 @@ interface GreenMartInventoryProps {
   onReconcileStocks?: (updatedProducts: GreenMartProduct[]) => void;
 }
 
-export const GreenMartInventory: React.FC<GreenMartInventoryProps> = ({
+export const GreenMartInventory: React.FC<GreenMartInventoryProps> = React.memo(({
   products,
   onAddProduct,
   onUpdateProduct,
@@ -859,30 +864,38 @@ export const GreenMartInventory: React.FC<GreenMartInventoryProps> = ({
       />
 
       {/* EXPORT INVENTORY STOCK TO PDF WITH PERSONALIZATION MODAL */}
-      <GreenMartExportStockPdfModal
-        isOpen={isExportStockPdfModalOpen}
-        onClose={() => setIsExportStockPdfModalOpen(false)}
-        products={products}
-        activeCategory={selectedCategory}
-        activeStockFilter={stockFilter}
-        activeCashier={activeCashier}
-        onShowToast={onShowToast}
-      />
+      {isExportStockPdfModalOpen && (
+        <Suspense fallback={null}>
+          <GreenMartExportStockPdfModal
+            isOpen={isExportStockPdfModalOpen}
+            onClose={() => setIsExportStockPdfModalOpen(false)}
+            products={products}
+            activeCategory={selectedCategory}
+            activeStockFilter={stockFilter}
+            activeCashier={activeCashier}
+            onShowToast={onShowToast}
+          />
+        </Suspense>
+      )}
 
       {/* STOCK OPNAME & AUDIT COMPARISON MODAL */}
-      <GreenMartStockAuditModal
-        isOpen={isStockAuditModalOpen}
-        onClose={() => setIsStockAuditModalOpen(false)}
-        products={products}
-        activeCashier={activeCashier}
-        onReconcileStocks={(updated) => {
-          if (onReconcileStocks) {
-            onReconcileStocks(updated);
-          }
-        }}
-        onShowToast={onShowToast}
-      />
+      {isStockAuditModalOpen && (
+        <Suspense fallback={null}>
+          <GreenMartStockAuditModal
+            isOpen={isStockAuditModalOpen}
+            onClose={() => setIsStockAuditModalOpen(false)}
+            products={products}
+            activeCashier={activeCashier}
+            onReconcileStocks={(updated) => {
+              if (onReconcileStocks) {
+                onReconcileStocks(updated);
+              }
+            }}
+            onShowToast={onShowToast}
+          />
+        </Suspense>
+      )}
 
     </div>
   );
-};
+});

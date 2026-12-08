@@ -175,8 +175,9 @@ app.get('/api/device-info', (req: Request, res: Response) => {
   });
 });
 
-// 2. Health Check
+// 2. Health Check (with no-store for accurate ping latency probing)
 app.get('/api/health', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
   res.json({
     status: 'healthy',
     environment: isProd ? 'production' : 'development',
@@ -185,6 +186,26 @@ app.get('/api/health', (_req: Request, res: Response) => {
     uptime: process.uptime(),
     timestamp: new Date().toISOString()
   });
+});
+
+// 2b. Lightweight Network Benchmark Endpoint (Zero per-request allocation)
+const MAX_BENCHMARK_BYTES = 262144; // 256 KB ceiling
+const BENCHMARK_BUFFER = Buffer.allocUnsafe(MAX_BENCHMARK_BYTES);
+for (let i = 0; i < MAX_BENCHMARK_BYTES; i++) {
+  // Deterministic pseudo-random byte pattern to prevent transparent compression distortion
+  BENCHMARK_BUFFER[i] = (i * 131 + (i >> 3) * 17) & 0xff;
+}
+
+app.get('/api/network-benchmark', (req: Request, res: Response) => {
+  const requested = Number(req.query.size);
+  const byteSize = Number.isFinite(requested)
+    ? Math.min(MAX_BENCHMARK_BYTES, Math.max(32768, Math.floor(requested)))
+    : 196608; // Default 192 KB lightweight payload
+
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('X-Benchmark-Bytes', String(byteSize));
+  res.send(BENCHMARK_BUFFER.subarray(0, byteSize));
 });
 
 // 3. Sheets CRUD
