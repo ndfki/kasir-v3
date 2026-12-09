@@ -204,20 +204,25 @@ export const GreenMartReceiptModal: React.FC<GreenMartReceiptModalProps> = ({
       </html>
     `;
 
-    const doc = iframe.contentWindow?.document || iframe.contentDocument;
-    if (doc) {
-      doc.open();
-      doc.write(htmlContent);
-      doc.close();
-      setTimeout(() => {
-        try {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-        } catch (e) {
-          window.print();
-        }
-      }, 250);
-    } else {
+    try {
+      iframe.removeAttribute('src');
+      const doc = iframe.contentWindow?.document || iframe.contentDocument;
+      if (doc) {
+        doc.open();
+        doc.write(htmlContent);
+        doc.close();
+        setTimeout(() => {
+          try {
+            iframe.contentWindow?.focus();
+            iframe.contentWindow?.print();
+          } catch {
+            window.print();
+          }
+        }, 250);
+      } else {
+        window.print();
+      }
+    } catch {
       window.print();
     }
   };

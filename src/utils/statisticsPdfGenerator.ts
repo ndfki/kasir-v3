@@ -553,6 +553,46 @@ export function exportStatisticsReportPdf(
 }
 
 /**
+ * Safe print/open helper for jsPDF documents.
+ * Never attaches iframe.contentWindow.print() to a PDF blob URL because Chrome's
+ * built-in PDF viewer runs in a cross-origin extension frame and throws SecurityError.
+ */
+function openOrSavePdfForPrint(doc: jsPDF, fallbackFilename: string): void {
+  try {
+    doc.autoPrint();
+  } catch {
+    // Ignore if autoPrint script injection is unavailable
+  }
+
+  const blobUrl = String(doc.output('bloburl'));
+  let printWindow: Window | null = null;
+  try {
+    printWindow = window.open(blobUrl, '_blank');
+  } catch {
+    printWindow = null;
+  }
+
+  if (printWindow && !printWindow.closed) {
+    try {
+      printWindow.focus();
+    } catch {
+      // Focus on a cross-origin PDF viewer tab may throw in strict sandboxes
+    }
+    return;
+  }
+
+  // Fallback when popups are blocked (e.g., sandboxed iframe): save PDF directly
+  doc.save(fallbackFilename);
+  setTimeout(() => {
+    try {
+      URL.revokeObjectURL(blobUrl);
+    } catch {
+      // Ignore revoke error
+    }
+  }, 10_000);
+}
+
+/**
  * Print directly via browser helper
  */
 export function printStatisticsReportPdf(
@@ -562,15 +602,7 @@ export function printStatisticsReportPdf(
   options: PdfExportOptions = {}
 ): void {
   const doc = generateStatisticsPdf(report, relevantTransactions, products, options);
-  const blobUrl = doc.output('bloburl');
-  
-  const printWindow = window.open(blobUrl);
-  if (printWindow) {
-    printWindow.focus();
-  } else {
-    // If popup blocked, fallback to iframe print or direct save
-    doc.save(`Laporan_Statistik_GreenMart_${report.selectedDate || 'all'}.pdf`);
-  }
+  openOrSavePdfForPrint(doc, `Laporan_Statistik_GreenMart_${report.selectedDate || 'all'}.pdf`);
 }
 
 export interface TransactionHistoryPdfOptions {
@@ -923,18 +955,8 @@ export function printTransactionHistoryReportPdf(
   options: TransactionHistoryPdfOptions = {}
 ): void {
   const doc = generateTransactionHistoryPdf(transactions, options);
-  doc.autoPrint();
-  const blobUrl = doc.output('bloburl');
-  const printWindow = window.open(blobUrl, '_blank');
-  if (!printWindow) {
-    const iframe = document.createElement('iframe');
-    iframe.style.display = 'none';
-    iframe.src = String(blobUrl);
-    document.body.appendChild(iframe);
-    iframe.onload = () => {
-      iframe.contentWindow?.print();
-    };
-  }
+  const cleanDate = new Date().toISOString().split('T')[0];
+  openOrSavePdfForPrint(doc, `Riwayat_Transaksi_GreenMart_${cleanDate}.pdf`);
 }
 
 // =========================================================================
@@ -1314,9 +1336,8 @@ export function printInventoryStockReportPdf(
   options: StockPdfExportOptions = {}
 ): void {
   const doc = generateInventoryStockPdf(products, options);
-  doc.autoPrint();
-  const blobUrl = doc.output('bloburl');
-  window.open(blobUrl, '_blank');
+  const cleanCategory = (options.categoryFilter || 'semua').replace(/[^a-zA-Z0-9_-]/g, '_');
+  openOrSavePdfForPrint(doc, `Laporan_Stok_Barang_GreenMart_${cleanCategory}.pdf`);
 }
 
 // =========================================================================
@@ -1703,18 +1724,8 @@ export function printStockOpnameAuditPdf(
   options: StockOpnamePdfOptions = {}
 ): void {
   const doc = generateStockOpnameAuditPdf(items, options);
-  doc.autoPrint();
-  const blobUrl = doc.output('bloburl');
-  const printWindow = window.open(blobUrl, '_blank');
-  if (!printWindow) {
-    const iframe = document.createElement('iframe');
-    iframe.style.display = 'none';
-    iframe.src = String(blobUrl);
-    document.body.appendChild(iframe);
-    iframe.onload = () => {
-      iframe.contentWindow?.print();
-    };
-  }
+  const cleanDate = new Date().toISOString().split('T')[0];
+  openOrSavePdfForPrint(doc, `Berita_Acara_Stock_Opname_GreenMart_${cleanDate}.pdf`);
 }
 
 

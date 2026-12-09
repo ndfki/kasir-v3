@@ -403,25 +403,31 @@ export function printReceiptTicket(rawData: ReceiptData) {
     document.body.appendChild(iframe);
   }
 
-  const doc = iframe.contentWindow?.document || iframe.contentDocument;
-  if (!doc) {
-    window.print();
-    return;
-  }
-
-  doc.open();
-  doc.write(html);
-  doc.close();
-
-  setTimeout(() => {
-    try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
-    } catch (e) {
-      console.warn('Iframe print error fallback:', e);
+  try {
+    iframe.removeAttribute('src');
+    const doc = iframe.contentWindow?.document || iframe.contentDocument;
+    if (!doc) {
       window.print();
+      return;
     }
-  }, 350);
+
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    setTimeout(() => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch (e) {
+        console.warn('Iframe print error fallback:', e);
+        window.print();
+      }
+    }, 350);
+  } catch (e) {
+    console.warn('Iframe document access fallback:', e);
+    window.print();
+  }
 }
 
 /**

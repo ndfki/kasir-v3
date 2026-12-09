@@ -30,7 +30,6 @@ interface GreenMartNavbarProps {
   onToggleLiteMode?: () => void;
   sheetsSyncStatus?: SheetsSyncStatus;
   autoSyncEnabled?: boolean;
-  onOpenDeployModal: () => void;
   onOpenShortcuts: () => void;
   onOpenGoogleSheetsModal?: () => void;
   activeCashier?: CashierProfile;

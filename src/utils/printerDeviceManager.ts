@@ -580,30 +580,40 @@ export async function executeDirectReceiptPrint(
   }
 
   return new Promise((resolve) => {
-    const doc = iframe.contentWindow?.document || iframe.contentDocument;
-    if (doc) {
-      doc.open();
-      doc.write(htmlContent);
-      doc.close();
+    try {
+      iframe.removeAttribute('src');
+      const doc = iframe.contentWindow?.document || iframe.contentDocument;
+      if (doc) {
+        doc.open();
+        doc.write(htmlContent);
+        doc.close();
 
-      setTimeout(() => {
-        try {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-          resolve(true);
-        } catch (e) {
-          console.warn('Iframe print error, falling back to window print:', e);
+        setTimeout(() => {
           try {
-            window.print();
+            iframe.contentWindow?.focus();
+            iframe.contentWindow?.print();
             resolve(true);
-          } catch {
-            resolve(false);
+          } catch (e) {
+            console.warn('Iframe print error, falling back to window print:', e);
+            try {
+              window.print();
+              resolve(true);
+            } catch {
+              resolve(false);
+            }
           }
-        }
-      }, 200);
-    } else {
-      window.print();
-      resolve(true);
+        }, 200);
+      } else {
+        window.print();
+        resolve(true);
+      }
+    } catch {
+      try {
+        window.print();
+        resolve(true);
+      } catch {
+        resolve(false);
+      }
     }
   });
 }
@@ -718,20 +728,25 @@ export function executeTestPrint(printer: PrinterDevice): void {
     document.body.appendChild(iframe);
   }
 
-  const doc = iframe.contentWindow?.document || iframe.contentDocument;
-  if (doc) {
-    doc.open();
-    doc.write(testHtml);
-    doc.close();
-    setTimeout(() => {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } catch (e) {
-        window.print();
-      }
-    }, 250);
-  } else {
+  try {
+    iframe.removeAttribute('src');
+    const doc = iframe.contentWindow?.document || iframe.contentDocument;
+    if (doc) {
+      doc.open();
+      doc.write(testHtml);
+      doc.close();
+      setTimeout(() => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } catch {
+          window.print();
+        }
+      }, 250);
+    } else {
+      window.print();
+    }
+  } catch {
     window.print();
   }
 }

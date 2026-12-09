@@ -53,9 +53,6 @@ const GreenMartTransactionHistory = lazy(() =>
 const GreenMartStatisticsDashboard = lazy(() =>
   import('./components/GreenMartStatisticsDashboard').then(m => ({ default: m.GreenMartStatisticsDashboard }))
 );
-const GreenMartDeployModal = lazy(() =>
-  import('./components/GreenMartDeployModal').then(m => ({ default: m.GreenMartDeployModal }))
-);
 const KeyboardShortcutsModal = lazy(() =>
   import('./components/KeyboardShortcutsModal').then(m => ({ default: m.KeyboardShortcutsModal }))
 );
@@ -134,7 +131,6 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<GreenMartTab>('cashier');
 
   // Modals
-  const [isDeployModalOpen, setIsDeployModalOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
   const [isCashierDutyModalOpen, setIsCashierDutyModalOpen] = useState(false);
   const [isLogoutConfirmOpen, setIsLogoutConfirmOpen] = useState(false);
@@ -459,7 +455,6 @@ export default function App() {
         return;
       }
       if (e.key === 'Escape') {
-        setIsDeployModalOpen(false);
         setIsShortcutsOpen(false);
       }
     };
@@ -651,7 +646,6 @@ export default function App() {
     showToast(`Berhasil merekonsiliasi stok fisik ke dalam sistem (${updatedProducts.length} barang)!`, 'success');
   }, [showToast]);
 
-  const openDeployModal = useCallback(() => setIsDeployModalOpen(true), []);
   const openShortcutsModal = useCallback(() => setIsShortcutsOpen(true), []);
   const openGoogleSheetsModal = useCallback(() => setIsGoogleSheetsModalOpen(true), []);
   const openCashierDutyModal = useCallback(() => setIsCashierDutyModalOpen(true), []);
@@ -732,7 +726,6 @@ export default function App() {
         onToggleLiteMode={handleToggleLiteMode}
         sheetsSyncStatus={sheetsSyncStatus}
         autoSyncEnabled={Boolean(sheetsConfig.autoSyncOnTransaction && sheetsConfig.webhookUrl)}
-        onOpenDeployModal={openDeployModal}
         onOpenShortcuts={openShortcutsModal}
         onOpenGoogleSheetsModal={openGoogleSheetsModal}
         activeCashier={activeCashier}
@@ -752,7 +745,6 @@ export default function App() {
             <GreenMartCashier
               products={products}
               onCompleteTransaction={handleCompleteTransaction}
-              onOpenDeployModal={openDeployModal}
               onDeleteProduct={handleDeleteProduct}
               onAddProduct={handleAddProduct}
               activeCashier={activeCashier}
@@ -826,17 +818,6 @@ export default function App() {
         onCancel={() => setIsLogoutConfirmOpen(false)}
       />
 
-      {isDeployModalOpen && (
-        <Suspense fallback={null}>
-          <GreenMartDeployModal
-            isOpen={isDeployModalOpen}
-            onClose={() => setIsDeployModalOpen(false)}
-            products={products}
-            transactions={transactions}
-          />
-        </Suspense>
-      )}
-
       {isShortcutsOpen && (
         <Suspense fallback={null}>
           <KeyboardShortcutsModal
@@ -873,14 +854,6 @@ export default function App() {
             <span>&bull; Sistem Kasir POS &amp; Rekap Statistik Harian Terpadu</span>
           </div>
           <div className="flex items-center gap-3 text-[11px]">
-            <button 
-              type="button" 
-              onClick={openDeployModal}
-              className="text-emerald-600 dark:text-emerald-400 font-bold hover:underline"
-            >
-              Cadangkan &amp; Unduh Berkas Sistem (.ZIP)
-            </button>
-            <span>&bull;</span>
             <button 
               type="button" 
               onClick={openShortcutsModal}

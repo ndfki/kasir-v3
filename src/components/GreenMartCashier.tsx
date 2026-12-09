@@ -60,7 +60,6 @@ import {
 interface GreenMartCashierProps {
   products: GreenMartProduct[];
   onCompleteTransaction: (transaction: GreenMartTransaction) => void;
-  onOpenDeployModal: () => void;
   onDeleteProduct?: (productId: string) => void;
   onAddProduct?: (product: Omit<GreenMartProduct, 'id'>) => void;
   activeCashier?: CashierProfile;
@@ -70,7 +69,6 @@ interface GreenMartCashierProps {
 export const GreenMartCashier: React.FC<GreenMartCashierProps> = React.memo(({
   products,
   onCompleteTransaction,
-  onOpenDeployModal,
   onDeleteProduct,
   onAddProduct,
   activeCashier,
@@ -455,15 +453,6 @@ export const GreenMartCashier: React.FC<GreenMartCashierProps> = React.memo(({
           >
             <Camera className="w-3.5 h-3.5" />
             <span>Kamera</span>
-          </button>
-
-          {/* Download ZIP Button */}
-          <button
-            type="button"
-            onClick={onOpenDeployModal}
-            className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold text-xs transition cursor-pointer"
-          >
-            Unduh ZIP
           </button>
 
           {/* Active Shift Badge */}
